@@ -1,6 +1,6 @@
 const pool = require('../db');
 const stockService = require('../services/stockService');
-const cajaModel = require('./cajaModel');
+
 const AbastecimientoService = require('../services/AbastecimientoService');
 const cajaModel = require('./cajaModel');
 const { AppError } = require("./errors");
