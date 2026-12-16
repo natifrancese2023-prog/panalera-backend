@@ -52,7 +52,12 @@ exports.actualizarEstadoPago = async (req, res, next) => {
   try {
     const { id } = req.params;
     const { estado_pago, forma_pago } = req.body;
-    const compra = await comprasModel.actualizarEstadoPago(id, estado_pago, forma_pago);
+    const compra = await comprasModel.actualizarEstadoPago(
+      id,
+      estado_pago,
+      forma_pago,
+      req.usuario?.id ?? null
+    );
 
     // FIX (auditoría módulo Compras, hallazgo menor #6): si el id no
     // corresponde a ninguna compra, antes se respondía 200 con body

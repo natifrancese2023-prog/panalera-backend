@@ -35,6 +35,12 @@ async function anularFactura(req, res, next) {
       return res.status(400).json({ error: 'ID de factura inválido.' });
     }
 
+    if (typeof motivo !== 'string' || motivo.trim() === '') {
+      return res.status(400).json({
+        error: 'El motivo de anulación es obligatorio.',
+      });
+    }
+
     if (!['dinero', 'nota_credito'].includes(tipo_reversion)) {
       return res.status(400).json({
         error: 'Debés indicar si la devolución es por dinero o nota de crédito.',
@@ -47,7 +53,7 @@ async function anularFactura(req, res, next) {
       null;
 
     const resultado = await facturasModel.anularFactura(id, {
-      motivo: motivo || null,
+      motivo: motivo.trim(),
       tipo_reversion,
       id_usuario,
     });

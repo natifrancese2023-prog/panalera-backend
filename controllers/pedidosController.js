@@ -15,6 +15,32 @@ exports.crearPedido = async (req, res) => {
   try {
     const { id_cliente, productos } = req.body;
 
+let idClienteFinal;
+
+// El cliente nunca puede elegir a nombre de quién compra
+if (req.usuario.rol === 'cliente') {
+
+    idClienteFinal = req.usuario.id;
+
+} else if (req.usuario.rol === 'dueno') {
+
+    // El propietario sí puede seleccionar un cliente
+    idClienteFinal = Number(id_cliente);
+
+    if (
+        !Number.isInteger(idClienteFinal) ||
+        idClienteFinal <= 0
+    ) {
+        return res.status(400).json({
+            error: 'Debe seleccionar un cliente válido.'
+        });
+    }
+
+}
+    if (!p.precio_unitario || p.precio_unitario <= 0) {
+    console.error(`ALERTA: El producto en el índice ${index} NO TIENE PRECIO.`);
+}
+
     if (!id_cliente || !productos || productos.length === 0) {
       return res.status(400).json({ error: 'Datos incompletos: cliente o productos ausentes' });
     }
@@ -28,7 +54,10 @@ exports.crearPedido = async (req, res) => {
       }
     });
 
-    const resultado = await pedidosModel.insertar({ id_cliente, productos });
+    const resultado = await pedidosModel.insertar({
+    id_cliente: idClienteFinal,
+    productos
+});
 
     console.log("✅ Pedido insertado con éxito en DB");
     res.status(201).json({

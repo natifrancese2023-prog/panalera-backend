@@ -9,18 +9,83 @@ const insertar = async ({ id_proveedor, forma_pago, estado_pago, observaciones, 
   try {
     await client.query('BEGIN');
 
+    const estadoPagoFinal = estado_pago || 'pendiente';
+
+    if (!['pendiente', 'pagado'].includes(estadoPagoFinal)) {
+      throw new AppError('Estado de pago inválido.', 400);
+    }
+
+    // Una compra creada como pagada debe poder registrar su egreso
+    // en la caja dentro de esta misma transacción.
+    if (estadoPagoFinal === 'pagado') {
+      if (!forma_pago) {
+        throw new AppError(
+          'Debe indicar una forma de pago para registrar una compra pagada.',
+          400
+        );
+      }
+      await cajaModel.exigirCajaAbierta(client);
+    }
+
     // 1. Crear la cabecera de la compra
     const compraRes = await client.query(
       `INSERT INTO compra (id_proveedor, forma_pago, estado_pago, observaciones, total)
        VALUES ($1, $2, $3, $4, 0) RETURNING *`,
-      [id_proveedor, forma_pago || null, estado_pago || 'pendiente', observaciones || null]
+      [id_proveedor, forma_pago || null, estadoPagoFinal, observaciones || null]
     );
     
     const compra = compraRes.rows[0];
     let totalAcumulado = 0;
     for (const p of productos) {
-      if (!p.id_variante) {
-        throw new Error(`El producto ID ${p.id_producto} debe indicar una variante para poder registrar la compra.`);
+      let idVariante = p.id_variante || null;
+
+      // El inventario se administra en producto_variantes. Para productos
+      // simples sin variantes, crear/reutilizar una variante técnica Único
+      // permite usar el mismo servicio centralizado y registrar Kardex.
+      if (!idVariante) {
+        const productoRes = await client.query(
+          `SELECT id_producto
+             FROM public.producto
+            WHERE id_producto = $1
+            FOR UPDATE`,
+          [p.id_producto]
+        );
+
+        if (productoRes.rowCount === 0) {
+          throw new AppError(`Producto ID ${p.id_producto} no encontrado.`, 404);
+        }
+
+        const variantesRes = await client.query(
+          `SELECT id_variante, nombre_variante
+             FROM public.producto_variantes
+            WHERE id_producto = $1
+            ORDER BY id_variante
+            FOR UPDATE`,
+          [p.id_producto]
+        );
+
+        if (variantesRes.rowCount === 0) {
+          const varianteRes = await client.query(
+            `INSERT INTO public.producto_variantes
+               (id_producto, nombre_variante, stock, precio_compra, precio_venta, codigo_barras)
+             VALUES ($1, 'Único', 0, $2, 0, NULL)
+             RETURNING id_variante`,
+            [p.id_producto, p.precio_unitario]
+          );
+          idVariante = varianteRes.rows[0].id_variante;
+        } else if (
+          variantesRes.rowCount === 1 &&
+          variantesRes.rows[0].nombre_variante === 'Único'
+        ) {
+          // Permite que futuras compras del mismo producto simple reutilicen
+          // la variante técnica creada en la primera compra.
+          idVariante = variantesRes.rows[0].id_variante;
+        } else {
+          throw new AppError(
+            `El producto ID ${p.id_producto} tiene variantes. Debe indicar cuál comprar.`,
+            400
+          );
+        }
       }
 
       const cantidad = Number(p.cantidad);
@@ -35,13 +100,13 @@ const insertar = async ({ id_proveedor, forma_pago, estado_pago, observaciones, 
       await client.query(
         `INSERT INTO detalle_compra (id_compra, id_producto, id_variante, cantidad, precio_unitario, subtotal)
          VALUES ($1, $2, $3, $4, $5, $6)`,
-        [compra.id_compra, p.id_producto, p.id_variante, cantidad, p.precio_unitario, subtotal]
+        [compra.id_compra, p.id_producto, idVariante, cantidad, p.precio_unitario, subtotal]
       );
 
       await stockService.aplicarMovimientoStock({
         client,
         id_producto: p.id_producto,
-        id_variante: p.id_variante,
+        id_variante: idVariante,
         cantidad,
         operacion: stockService.OPERACIONES_STOCK.COMPRA,
         tipoMovimiento: stockService.TIPOS_MOVIMIENTO.COMPRA,
@@ -116,7 +181,27 @@ const insertar = async ({ id_proveedor, forma_pago, estado_pago, observaciones, 
 
     // 3. Actualizar el total final en la compra
     await client.query('UPDATE compra SET total = $1 WHERE id_compra = $2', [totalAcumulado, compra.id_compra]);
-    
+
+    // Si se creó como pagada, el egreso y la compra se confirman juntos.
+    if (estadoPagoFinal === 'pagado') {
+      const movimiento = await cajaModel.registrarMovimiento(client, {
+        tipo: 'egreso',
+        origen: 'compra',
+        forma_pago,
+        monto: totalAcumulado,
+        id_referencia: compra.id_compra,
+        observaciones: `Pago compra #${compra.id_compra}`,
+        id_usuario,
+      });
+
+      if (!movimiento) {
+        throw new AppError(
+          'No hay una caja abierta para registrar el pago de la compra.',
+          409
+        );
+      }
+    }
+
     await client.query('COMMIT');
     return { ...compra, total: totalAcumulado };
   } catch (err) {
@@ -160,9 +245,6 @@ const actualizarEstadoPago = async (
 
   try {
     await client.query("BEGIN");
-      if (nuevoEstado === 'pagado') {
-      await cajaModel.exigirCajaAbierta(client);
-    }
 
     // Buscar y bloquear la compra
     const compraRes = await client.query(
@@ -210,6 +292,8 @@ const actualizarEstadoPago = async (
       estadoAnterior !== "pagado" &&
       estado_pago === "pagado"
     ) {
+      await cajaModel.exigirCajaAbierta(client);
+
       const movimientoExistente = await client.query(
         `
         SELECT id_movimiento
@@ -224,15 +308,22 @@ const actualizarEstadoPago = async (
 
       // Solo registrar el egreso una vez
       if (movimientoExistente.rowCount === 0) {
-        await cajaModel.registrarMovimiento(client, {
-          tipo: "egreso",
-          origen: "compra",
+        const movimientoPago = await cajaModel.registrarMovimiento(client, {
+          tipo: 'egreso',
+          origen: 'compra',
           forma_pago,
           monto: compra.total,
           id_referencia: id,
           observaciones: `Pago compra #${id}`,
           id_usuario,
         });
+
+        if (!movimientoPago) {
+          throw new AppError(
+            'No hay una caja abierta para registrar el pago. La compra continúa pendiente.',
+            409
+          );
+        }
       }
     }
 
@@ -257,18 +348,29 @@ const actualizarEstadoPago = async (
         [id]
       );
 
-      if (movimiento.rowCount > 0) {
-        const mov = movimiento.rows[0];
+      if (movimiento.rowCount === 0) {
+        throw new AppError(
+          'No se encontró el egreso original en Caja. No se puede revertir el pago de la compra.',
+          409
+        );
+      }
 
-        await cajaModel.registrarMovimiento(client, {
-          tipo: "ingreso",
-          origen: "compra",
-          forma_pago: mov.forma_pago,
-          monto: mov.monto,
-          id_referencia: id,
-          observaciones: `Reversión pago compra #${id}`,
-          id_usuario,
-        });
+      const mov = movimiento.rows[0];
+      const movimientoReversion = await cajaModel.registrarMovimiento(client, {
+        tipo: 'ingreso',
+        origen: 'compra',
+        forma_pago: mov.forma_pago,
+        monto: mov.monto,
+        id_referencia: id,
+        observaciones: `Reversión pago compra #${id}`,
+        id_usuario,
+      });
+
+      if (!movimientoReversion) {
+        throw new AppError(
+          'No hay una caja abierta para registrar la reversión. La compra continúa pagada.',
+          409
+        );
       }
     }
 

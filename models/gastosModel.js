@@ -1,5 +1,6 @@
 const pool = require('../db');
 const cajaModel = require('./cajaModel');
+const { AppError } = require('./errors');
 
 const obtenerTodos = async () => {
   const result = await pool.query(
@@ -13,15 +14,29 @@ const obtenerTodos = async () => {
 // mismo commit, el egreso correspondiente en la caja abierta -- mismo
 // patrón que ya usan ventaModel y cuentaCorrienteModel.
 //
-// Si no hay caja abierta, o el gasto no tiene forma_pago cargada (es
-// un campo opcional en este módulo), simplemente no se genera
-// movimiento de caja -- el gasto se guarda igual, no se bloquea nada.
-// No se puede clasificar un egreso sin saber con qué se pagó, así que
-// preferimos omitirlo antes que adivinar.
+// Si el gasto tiene forma de pago, debe existir una caja abierta.
+// Se bloquea la fila de caja durante la transacción para evitar que el
+// cierre ocurra entre la validación y el registro del egreso.
 const insertar = async ({ descripcion, categoria, monto, forma_pago, fecha }, id_usuario = null) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+
+    if (forma_pago) {
+      const cajaAbierta = await client.query(
+        `SELECT id_caja
+           FROM caja_apertura
+          WHERE estado = 'abierta'
+          LIMIT 1
+          FOR UPDATE`
+      );
+      if (cajaAbierta.rowCount === 0) {
+        throw new AppError(
+          'No hay una caja abierta. Abrí la caja antes de registrar un gasto con forma de pago.',
+          409
+        );
+      }
+    }
 
     const result = await client.query(
       `INSERT INTO gasto (descripcion, categoria, monto, forma_pago, fecha)
@@ -64,6 +79,34 @@ const actualizar = async (id, { descripcion, categoria, monto, forma_pago, fecha
   try {
     await client.query('BEGIN');
 
+    const gastoActualRes = await client.query(
+      `SELECT id_gasto FROM gasto WHERE id_gasto = $1 FOR UPDATE`,
+      [id]
+    );
+    if (gastoActualRes.rowCount === 0) {
+      await client.query('COMMIT');
+      return null;
+    }
+
+    // Bloquear el movimiento y su caja antes de modificar el gasto.
+    // Un gasto asociado a una caja cerrada forma parte de un cierre
+    // histórico y no puede alterarse ni eliminarse.
+    const movimientoRes = await client.query(
+      `SELECT cm.id_caja, ca.estado
+         FROM caja_movimiento cm
+         JOIN caja_apertura ca ON ca.id_caja = cm.id_caja
+        WHERE cm.origen = 'gasto'
+          AND cm.id_referencia = $1
+        FOR UPDATE OF cm, ca`,
+      [id]
+    );
+    if (movimientoRes.rows.some((movimiento) => movimiento.estado === 'cerrada')) {
+      throw new AppError(
+        'No se puede modificar un gasto asociado a una caja cerrada.',
+        409
+      );
+    }
+
     const result = await client.query(
       `UPDATE gasto SET descripcion=$1, categoria=$2, monto=$3, forma_pago=$4, fecha=$5
        WHERE id_gasto=$6 RETURNING *`,
@@ -71,16 +114,12 @@ const actualizar = async (id, { descripcion, categoria, monto, forma_pago, fecha
     );
     const gasto = result.rows[0];
 
-    if (gasto) {
-      await client.query(
-        `
-        UPDATE caja_movimiento
-        SET monto = $2, forma_pago = $3, observaciones = $4
-        WHERE origen = 'gasto' AND id_referencia = $1
-        `,
-        [id, monto, forma_pago || null, descripcion]
-      );
-    }
+    await client.query(
+      `UPDATE caja_movimiento
+          SET monto = $2, forma_pago = $3, observaciones = $4
+        WHERE origen = 'gasto' AND id_referencia = $1`,
+      [id, monto, forma_pago || null, descripcion]
+    );
 
     await client.query('COMMIT');
     return gasto;
@@ -99,6 +138,31 @@ const eliminar = async (id) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+
+    const gastoRes = await client.query(
+      `SELECT id_gasto FROM gasto WHERE id_gasto = $1 FOR UPDATE`,
+      [id]
+    );
+    if (gastoRes.rowCount === 0) {
+      await client.query('COMMIT');
+      return null;
+    }
+
+    const movimientoRes = await client.query(
+      `SELECT cm.id_caja, ca.estado
+         FROM caja_movimiento cm
+         JOIN caja_apertura ca ON ca.id_caja = cm.id_caja
+        WHERE cm.origen = 'gasto'
+          AND cm.id_referencia = $1
+        FOR UPDATE OF cm, ca`,
+      [id]
+    );
+    if (movimientoRes.rows.some((movimiento) => movimiento.estado === 'cerrada')) {
+      throw new AppError(
+        'No se puede eliminar un gasto asociado a una caja cerrada.',
+        409
+      );
+    }
 
     await client.query(
       `DELETE FROM caja_movimiento WHERE origen = 'gasto' AND id_referencia = $1`,

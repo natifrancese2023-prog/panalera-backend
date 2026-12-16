@@ -51,9 +51,7 @@ exports.crearVentaDirecta = async (req, res, next) => {
         if (!Number.isInteger(p.cantidad) || p.cantidad <= 0) {
           return res.status(400).json({ error: "La cantidad debe ser un número entero mayor que cero." });
         }
-        if (!Number.isFinite(Number(p.precio_unitario)) || Number(p.precio_unitario) <= 0) {
-          return res.status(400).json({ error: "Precio inválido." });
-        }
+        
       }
 
       const productosRepetidos = new Set();

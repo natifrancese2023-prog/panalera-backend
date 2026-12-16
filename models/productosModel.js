@@ -1,4 +1,5 @@
 const pool = require('../db');
+const stockService = require('../services/stockService');
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Helper: agrupa las filas planas del JOIN en objetos con variantes anidadas.
@@ -196,11 +197,25 @@ const queryVariante = `
         const varianteCreada = await client.query(queryVariante, [
           nuevoProducto.id_producto,
           v.nombre_variante || 'Único',
-          Number(v.stock)         || 0,
+          0, // El stock inicial se aplica mediante stockService para generar Kardex.
           Number(v.precio_compra) || 0,
           Number(v.precio_venta)  || 0,
           v.codigo_barras || null,
         ]);
+
+        const stockInicial = Number(v.stock) || 0;
+        if (stockInicial > 0) {
+          await stockService.aplicarMovimientoStock({
+            client,
+            id_producto: nuevoProducto.id_producto,
+            id_variante: varianteCreada.rows[0].id_variante,
+            cantidad: stockInicial,
+            operacion: stockService.OPERACIONES_STOCK.INCREMENTO_AJUSTE,
+            tipoMovimiento: stockService.TIPOS_MOVIMIENTO.AJUSTE_POSITIVO,
+            origen: { tipo: 'AJUSTE', id: nuevoProducto.id_producto },
+            metadata: { id_usuario, motivo: 'Stock inicial al crear la variante' },
+          });
+        }
 
         // Registrar precio inicial de venta
         await client.query(
@@ -344,12 +359,26 @@ const actualizarConVariantes = async (
   [
     id_producto,
     v.nombre_variante,
-    Number(v.stock)         || 0,
+    0, // El stock inicial se aplica mediante stockService para generar Kardex.
     Number(v.precio_compra) || 0,
     Number(v.precio_venta)  || 0,
     v.codigo_barras || null,
   ],
 );
+          const stockInicial = Number(v.stock) || 0;
+          if (stockInicial > 0) {
+            await stockService.aplicarMovimientoStock({
+              client,
+              id_producto,
+              id_variante: varianteCreada.rows[0].id_variante,
+              cantidad: stockInicial,
+              operacion: stockService.OPERACIONES_STOCK.INCREMENTO_AJUSTE,
+              tipoMovimiento: stockService.TIPOS_MOVIMIENTO.AJUSTE_POSITIVO,
+              origen: { tipo: 'AJUSTE', id: id_producto },
+              metadata: { id_usuario, motivo: 'Stock inicial al agregar la variante' },
+            });
+          }
+
           await client.query(
             `INSERT INTO producto_historial_precio
                (id_variante, precio_anterior, precio_nuevo, id_usuario)

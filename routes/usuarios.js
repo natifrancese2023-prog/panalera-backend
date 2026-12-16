@@ -19,7 +19,10 @@ const validarRegistro = [
   
   // Usamos 'contrasena' para evitar problemas con la Ñ
   body('contrasena')
-    .optional({ checkFalsy: true }) 
+    // Obligatoria al registrar (POST); opcional al editar (PUT),
+    // pero si se envía debe cumplir la política de seguridad.
+    .if((value, { req }) => req.method === 'POST' || value !== undefined)
+    .notEmpty().withMessage('La contraseña es obligatoria al registrar un cliente')
     .isLength({ min: 8 }).withMessage('La contraseña debe tener al menos 8 caracteres')
     .matches(/[A-Z]/).withMessage('La contraseña debe contener al menos una letra mayúscula')
     .matches(/[0-9]/).withMessage('La contraseña debe contener al menos un número')
@@ -55,7 +58,7 @@ router.get('/', verificarToken, verificarRol(['dueno']), usuariosController.obte
 // --- NUEVAS RUTAS (Las que te daban 404) ---
 
 // Actualizar usuario (PUT http://localhost:8080/usuarios/:id)
-router.put('/:id', verificarToken, validarRegistro, usuariosController.actualizarUsuario);
+router.put('/:id', verificarToken, verificarPropioOAdmin, validarRegistro, usuariosController.actualizarUsuario);
 
 // Eliminar usuario (DELETE http://localhost:8080/usuarios/:id)
 router.delete('/:id', verificarToken, verificarRol(['dueno']), usuariosController.eliminarUsuario);

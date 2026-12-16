@@ -193,10 +193,10 @@ const reporteFacturas = async (fechaDesde, fechaHasta) => {
   const result = await pool.query(`
     SELECT
       COUNT(*)::INTEGER AS total_facturas,
-      COUNT(*) FILTER (WHERE f.estado <> 'anulada')::INTEGER AS facturas_emitidas,
+      COUNT(*) FILTER (WHERE f.estado = 'emitida')::INTEGER AS facturas_emitidas,
       COUNT(*) FILTER (WHERE f.estado = 'anulada')::INTEGER AS facturas_anuladas,
       COALESCE(
-        SUM(f.total) FILTER (WHERE f.estado <> 'anulada'),
+        SUM(f.total) FILTER (WHERE f.estado = 'emitida'),
         0
       ) AS importe_facturado,
       COALESCE(

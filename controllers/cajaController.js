@@ -90,9 +90,10 @@ exports.registrarRetiro = async (req, res, next) => {
 exports.cerrar = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { saldo_contado } = req.body;
+    const { saldo_contado, justificacion_cierre } = req.body;
     const resultado = await cajaModel.cerrarCaja(id, {
       saldo_contado: Number(saldo_contado),
+      justificacion_cierre,
       id_usuario: req.usuario?.id ?? null,
     });
     res.json({ mensaje: "Caja cerrada.", ...resultado });

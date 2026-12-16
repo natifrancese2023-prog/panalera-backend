@@ -89,17 +89,25 @@ const abrirCaja = async ({
     }
   }
 
-  const { rows } = await pool.query(
-    `
-    INSERT INTO caja_apertura
-      (saldo_inicial, id_usuario)
-    VALUES ($1, $2)
-    RETURNING *;
-    `,
-    [montoInicial, id_usuario]
-  );
-
-  return rows[0];
+  try {
+    const { rows } = await pool.query(
+      `
+      INSERT INTO caja_apertura
+        (saldo_inicial, id_usuario)
+      VALUES ($1, $2)
+      RETURNING *;
+      `,
+      [montoInicial, id_usuario]
+    );
+    return rows[0];
+  } catch (error) {
+    // La restricción única parcial es la garantía definitiva ante dos
+    // aperturas concurrentes; traducimos su violación a un conflicto HTTP.
+    if (error.code === '23505') {
+      throw new AppError('Ya hay una caja abierta. Cerrala antes de abrir una nueva.', 409);
+    }
+    throw error;
+  }
 };
 /**
  * Registra un movimiento de caja. Pensada para reutilizarse DENTRO de
@@ -126,7 +134,10 @@ const registrarMovimiento = async (
     id_usuario = null,
   }
 ) => {
-  const caja = await obtenerCajaAbierta(client);
+  const cajaRes = await client.query(
+    `SELECT * FROM caja_apertura WHERE estado = 'abierta' LIMIT 1 FOR UPDATE`
+  );
+  const caja = cajaRes.rows[0] || null;
 
   if (!caja) {
     return null;
@@ -207,6 +218,10 @@ const registrarRetiro = async ({
     );
   }
 
+  if (typeof observaciones !== 'string' || !observaciones.trim()) {
+    throw new AppError('La observación del retiro es obligatoria.', 400);
+  }
+
   const montoNumerico = Number(monto);
 
   if (
@@ -258,12 +273,12 @@ const registrarRetiro = async ({
  * se puede contar físicamente), más el desglose por forma de pago de
  * todo lo demás, y el detalle de movimientos.
  */
-const obtenerEstadoCaja = async (id_caja) => {
-  const cajaRes = await pool.query(`SELECT * FROM caja_apertura WHERE id_caja = $1`, [id_caja]);
+const obtenerEstadoCaja = async (id_caja, client = pool) => {
+  const cajaRes = await client.query(`SELECT * FROM caja_apertura WHERE id_caja = $1`, [id_caja]);
   const caja = cajaRes.rows[0];
   if (!caja) throw new AppError("Caja no encontrada.", 404);
 
-  const movimientosRes = await pool.query(
+  const movimientosRes = await client.query(
     `SELECT * FROM caja_movimiento WHERE id_caja = $1 ORDER BY fecha ASC;`,
     [id_caja]
   );
@@ -293,29 +308,76 @@ const obtenerEstadoCaja = async (id_caja) => {
   };
 };
 
-const cerrarCaja = async (id_caja, { saldo_contado, id_usuario = null }) => {
-  const estado = await obtenerEstadoCaja(id_caja);
-  if (estado.caja.estado !== "abierta") {
-    throw new AppError("Esta caja ya fue cerrada.", 409);
+const cerrarCaja = async (
+  id_caja,
+  { saldo_contado, id_usuario = null, justificacion_cierre = null }
+) => {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    // Serializa el cierre con los movimientos que bloquean la misma caja.
+    const cajaBloqueada = await client.query(
+      `SELECT id_caja, estado
+         FROM caja_apertura
+        WHERE id_caja = $1
+        FOR UPDATE`,
+      [id_caja]
+    );
+    if (cajaBloqueada.rowCount === 0) {
+      throw new AppError('Caja no encontrada.', 404);
+    }
+    if (cajaBloqueada.rows[0].estado !== 'abierta') {
+      throw new AppError('Esta caja ya fue cerrada.', 409);
+    }
+
+    const estado = await obtenerEstadoCaja(id_caja, client);
+    const contado = Number(saldo_contado);
+    if (saldo_contado == null || !Number.isFinite(contado) || contado < 0) {
+      throw new AppError('El saldo contado no puede ser negativo.', 400);
+    }
+
+    const diferencia = contado - estado.saldo_esperado_efectivo;
+    const justificacion = typeof justificacion_cierre === 'string'
+      ? justificacion_cierre.trim()
+      : '';
+
+    if (diferencia !== 0 && !justificacion) {
+      throw new AppError(
+        'Debés justificar la diferencia para poder cerrar la caja.',
+        400
+      );
+    }
+
+    const { rows } = await client.query(
+      `UPDATE caja_apertura
+          SET estado = 'cerrada',
+              fecha_cierre = NOW(),
+              saldo_contado = $2,
+              diferencia = $3,
+              id_usuario_cierre = $4,
+              justificacion_cierre = $5
+        WHERE id_caja = $1
+        RETURNING *`,
+      [id_caja, contado, diferencia, id_usuario, justificacion || null]
+    );
+
+    await client.query('COMMIT');
+    return {
+      ...estado,
+      caja: rows[0],
+      saldo_contado: contado,
+      diferencia,
+      justificacion_cierre: justificacion || null,
+    };
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
   }
-  if (saldo_contado == null || Number(saldo_contado) < 0) {
-    throw new AppError("El saldo contado no puede ser negativo.", 400);
-  }
-
-  const diferencia = Number(saldo_contado) - estado.saldo_esperado_efectivo;
-
-  const { rows } = await pool.query(
-    `
-    UPDATE caja_apertura
-    SET estado = 'cerrada', fecha_cierre = NOW(), saldo_contado = $2, diferencia = $3
-    WHERE id_caja = $1
-    RETURNING *;
-    `,
-    [id_caja, saldo_contado, diferencia]
-  );
-
-  return { ...estado, caja: rows[0], saldo_contado: Number(saldo_contado), diferencia };
 };
+
 const listarHistorialCajas = async () => {
   const { rows } = await pool.query(`
     SELECT
@@ -325,6 +387,9 @@ const listarHistorialCajas = async () => {
       saldo_inicial,
       saldo_contado,
       diferencia,
+      id_usuario,
+      id_usuario_cierre,
+      justificacion_cierre,
       estado
     FROM caja_apertura
     ORDER BY fecha_apertura DESC;

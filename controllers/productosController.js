@@ -249,7 +249,7 @@ async function listarProductos(req, res, next) {
 }
 
 // GET /productos/catalogo — vista pública
-// FIX: se preservan precio_compra_min y nombre_categoria con sus nombres correctos
+// La respuesta pública no expone costos internos de compra.
 async function listarCatalogo(req, res, next) {
   try {
     const productos = await productosModel.obtenerTodosConVariantes();
@@ -258,7 +258,6 @@ async function listarCatalogo(req, res, next) {
       nombre:            p.nombre,
       descripcion:       p.descripcion,
       precio_min:        p.precio_min,
-      precio_compra_min: p.precio_compra_min,
       imagen_url:        p.imagen_url,
       categoria:         p.nombre_categoria,
       stock_total:       p.stock_total,          // para que el frontend detecte sin stock

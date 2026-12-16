@@ -211,14 +211,15 @@ const registrarPago = async (
     // ==========================================
 
     const clienteRes = await client.query(
-      `
-      SELECT id_usuario
-      FROM usuario
-      WHERE id_usuario = $1
-        AND rol = 'cliente'
-      `,
-      [id_cliente]
-    );
+  `
+  SELECT id_usuario
+  FROM usuario
+  WHERE id_usuario = $1
+    AND rol = 'cliente'
+  FOR UPDATE
+  `,
+  [id_cliente]
+);
 
     if (clienteRes.rowCount === 0) {
       throw new AppError(

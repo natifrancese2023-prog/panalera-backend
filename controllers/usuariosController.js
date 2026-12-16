@@ -19,12 +19,11 @@ exports.registrarUsuario = async (req, res, next) => {
         const emailExistente = await usuariosModel.obtenerPorEmail(email);
         if (emailExistente) return res.status(409).json({ error: "El email ya está registrado" });
 
-        let passwordFinal = contrasena;
-        if (!passwordFinal || passwordFinal.trim() === "") {
-            passwordFinal = "Cliente1!";
+        if (typeof contrasena !== 'string' || contrasena.trim() === '') {
+            return res.status(400).json({ error: 'La contraseña es obligatoria.' });
         }
 
-        const hash = await bcrypt.hash(passwordFinal, 10);
+        const hash = await bcrypt.hash(contrasena, 10);
 
         const nuevoUsuario = await usuariosModel.insertar({
             nombre, apellido, dni, telefono, email,

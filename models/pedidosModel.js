@@ -1,68 +1,149 @@
 // models/pedidosModel.js
 const pool = require("../db");
 const stockService = require("../services/stockService");
-
 const insertar = async ({ id_cliente, productos }) => {
   const client = await pool.connect();
+
   try {
     await client.query("BEGIN");
 
-    const totalPedido = productos.reduce(
-      (acc, p) => acc + p.cantidad * p.precio_unitario,
-      0
-    );
+    let totalPedido = 0;
 
-    const resPedido = await client.query(
-      `INSERT INTO public.pedido (id_cliente, total, estado, fecha) 
-       VALUES ($1, $2, 'pendiente', NOW()) 
-       RETURNING id_pedido`,
-      [id_cliente, totalPedido]
-    );
-    const id_pedido = resPedido.rows[0].id_pedido;
+    // 1. Validar productos y obtener precios reales
+    const productosNormalizados = [];
 
-      for (const p of productos) {
-      if (!p.id_variante) {
-        throw new Error(`El producto ID ${p.id_producto} debe indicar una variante para poder crear el pedido.`);
+    for (const p of productos) {
+
+      if (!p.id_producto || !p.id_variante) {
+        throw new Error(
+          "Todos los productos deben indicar producto y variante."
+        );
       }
 
       const cantidad = Number(p.cantidad);
+
       if (!Number.isFinite(cantidad) || cantidad <= 0) {
-        throw new Error(`Cantidad inválida para el producto ID ${p.id_producto}.`);
+        throw new Error(
+          `Cantidad inválida para el producto ${p.id_producto}.`
+        );
       }
 
-      const subtotalLinea = cantidad * p.precio_unitario;
+      // El precio se obtiene exclusivamente de PostgreSQL
+      const varianteRes = await client.query(
+        `
+        SELECT
+          id_producto,
+          id_variante,
+          precio_venta
+        FROM public.producto_variantes
+        WHERE id_variante = $1
+          AND id_producto = $2
+        FOR SHARE
+        `,
+        [p.id_variante, p.id_producto]
+      );
+
+      if (varianteRes.rowCount === 0) {
+        throw new Error(
+          `La variante ${p.id_variante} no pertenece al producto ${p.id_producto}.`
+        );
+      }
+
+      const precioUnitario = Number(
+        varianteRes.rows[0].precio_venta
+      );
+
+      if (
+        !Number.isFinite(precioUnitario) ||
+        precioUnitario <= 0
+      ) {
+        throw new Error(
+          `El producto ${p.id_producto} no tiene un precio válido.`
+        );
+      }
+
+      const subtotal = cantidad * precioUnitario;
+
+      totalPedido += subtotal;
+
+      productosNormalizados.push({
+        id_producto: p.id_producto,
+        id_variante: p.id_variante,
+        cantidad,
+        precio_unitario: precioUnitario,
+        subtotal
+      });
+    }
+
+    // 2. Crear cabecera
+    const resPedido = await client.query(
+      `
+      INSERT INTO public.pedido
+        (id_cliente, total, estado, fecha)
+      VALUES ($1, $2, 'pendiente', NOW())
+      RETURNING id_pedido
+      `,
+      [id_cliente, totalPedido]
+    );
+
+    const id_pedido = resPedido.rows[0].id_pedido;
+
+    // 3. Registrar detalles y reservar stock
+    for (const p of productosNormalizados) {
 
       await client.query(
-        `INSERT INTO public.detallepedido (id_pedido, id_producto, id_variante, cantidad, precio_unitario, subtotal) 
-         VALUES ($1, $2, $3, $4, $5, $6)`,
+        `
+        INSERT INTO public.detallepedido
+          (
+            id_pedido,
+            id_producto,
+            id_variante,
+            cantidad,
+            precio_unitario,
+            subtotal
+          )
+        VALUES ($1, $2, $3, $4, $5, $6)
+        `,
         [
           id_pedido,
           p.id_producto,
           p.id_variante,
-          cantidad,
+          p.cantidad,
           p.precio_unitario,
-          subtotalLinea,
+          p.subtotal
         ]
       );
 
-      // Descuento centralizado
       await stockService.aplicarMovimientoStock({
         client,
         id_producto: p.id_producto,
         id_variante: p.id_variante,
-        cantidad,
+        cantidad: p.cantidad,
         operacion: stockService.OPERACIONES_STOCK.DESCUENTO,
         tipoMovimiento: stockService.TIPOS_MOVIMIENTO.PEDIDO_RESERVA,
-        origen: { tipo: 'PEDIDO', id: id_pedido },
+        origen: {
+          tipo: 'PEDIDO',
+          id: id_pedido
+        }
       });
     }
+
     await client.query("COMMIT");
-    return { id_pedido, total: totalPedido };
+
+    return {
+      id_pedido,
+      total: totalPedido
+    };
+
   } catch (error) {
+
     await client.query("ROLLBACK");
     throw error;
+
   } finally {
+
     client.release();
+
   }
 };
 
@@ -82,9 +163,13 @@ const actualizarEstado = async (id_pedido, nuevoEstado) => {
     }
 
     const estadoActual = resPedido.rows[0].estado;
-    if (estadoActual === nuevoEstado) {
-      return resPedido.rows[0];
-    }
+   if (estadoActual === nuevoEstado) {
+
+    await client.query("COMMIT");
+
+    return resPedido.rows[0];
+
+}
 
     // Un Pedido solamente puede llegar a facturado mediante la
     // concreción económica de Venta Directa. No permitir esta transición

@@ -19,13 +19,16 @@ async function crear(req, res, next) {
     if (!monto || monto <= 0) {
       return res.status(400).json({ error: 'El monto debe ser mayor a 0' });
     }
+    if (typeof forma_pago !== 'string' || !forma_pago.trim()) {
+      return res.status(400).json({ error: 'La forma de pago es obligatoria' });
+    }
 
     const gasto = await gastosModel.insertar(
       {
         descripcion: descripcion.trim(),
         categoria,
         monto,
-        forma_pago,
+        forma_pago: forma_pago.trim(),
         fecha,
       },
       req.usuario?.id ?? null
@@ -48,12 +51,15 @@ async function actualizar(req, res, next) {
     if (!monto || monto <= 0) {
       return res.status(400).json({ error: 'El monto debe ser mayor a 0' });
     }
+    if (typeof forma_pago !== 'string' || !forma_pago.trim()) {
+      return res.status(400).json({ error: 'La forma de pago es obligatoria' });
+    }
 
     const gasto = await gastosModel.actualizar(id, {
       descripcion: descripcion.trim(),
       categoria,
       monto,
-      forma_pago,
+      forma_pago: forma_pago.trim(),
       fecha,
     });
 

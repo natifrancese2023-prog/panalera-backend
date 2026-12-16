@@ -186,26 +186,49 @@ const insertarVentaDirecta = async ({
 
       for (const p of productos) {
         const catalogoRes = await client.query(
-          `
-          SELECT
-            pr.id_producto,
-            pv.id_variante,
-            pv.precio_venta AS precio_catalogo
-          FROM producto pr
-          INNER JOIN producto_variantes pv
-            ON pv.id_producto = pr.id_producto
-          WHERE pr.id_producto = $1
-            AND pv.id_variante = $2
-          `,
-          [p.id_producto, p.id_variante]
-        );
-
+  `
+  SELECT
+    pr.id_producto,
+    pv.id_variante,
+    pv.precio_venta AS precio_catalogo
+  FROM producto pr
+  INNER JOIN producto_variantes pv
+    ON pv.id_producto = pr.id_producto
+  WHERE pr.id_producto = $1
+    AND pv.id_variante = $2
+  FOR SHARE OF pv
+  `,
+  [p.id_producto, p.id_variante]
+);
         if (catalogoRes.rowCount === 0) {
           throw new Error('Producto o variante inexistente');
         }
 
-          const precioUnitario = Number(p.precio_unitario);
-        const cantidad = Number(p.cantidad);
+          const precioUnitario = Number(
+  catalogoRes.rows[0].precio_catalogo
+);
+
+const cantidad = Number(p.cantidad);
+
+if (
+  !Number.isFinite(precioUnitario) ||
+  precioUnitario <= 0
+) {
+  throw new AppError(
+    "El producto no tiene un precio de venta válido.",
+    409
+  );
+}
+
+if (
+  !Number.isInteger(cantidad) ||
+  cantidad <= 0
+) {
+  throw new AppError(
+    "La cantidad debe ser un entero mayor a cero.",
+    400
+  );
+}
         if (!Number.isFinite(cantidad) || cantidad <= 0) {
           throw new Error(`Cantidad inválida para el producto ID ${p.id_producto}.`);
         }

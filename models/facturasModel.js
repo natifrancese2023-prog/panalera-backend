@@ -160,6 +160,22 @@ const anularFactura = async (
     const pedido = pedidoRes.rows[0];
 
     // ============================================================
+    // 2.1 BLOQUEAR CLIENTE PARA SERIALIZAR PAGOS Y ANULACIONES
+    // ============================================================
+    const clienteRes = await client.query(
+      `SELECT id_usuario
+         FROM public.usuario
+        WHERE id_usuario = $1
+          AND rol = 'cliente'
+        FOR UPDATE`,
+      [pedido.id_cliente],
+    );
+
+    if (clienteRes.rowCount === 0) {
+      throw new AppError('El cliente asociado al pedido no existe.', 409);
+    }
+
+    // ============================================================
     // 3. OBTENER DETALLE DE PRODUCTOS
     // ============================================================
     const detallesRes = await client.query(
@@ -509,6 +525,24 @@ const anularFactura = async (
     if (resAnulada.rowCount === 0) {
       throw new AppError(
         'No se pudo actualizar el estado de la factura.',
+        409,
+      );
+    }
+
+    // La factura anulada deja su pedido asociado en estado cancelado.
+    // La devolución de stock y las reversiones económicas ya se realizaron
+    // dentro de esta misma transacción.
+    const pedidoAnuladoRes = await client.query(
+      `UPDATE public.pedido
+          SET estado = 'cancelado'
+        WHERE id_pedido = $1
+        RETURNING id_pedido`,
+      [pedido.id_pedido],
+    );
+
+    if (pedidoAnuladoRes.rowCount === 0) {
+      throw new AppError(
+        'No se pudo actualizar el estado del pedido asociado.',
         409,
       );
     }
